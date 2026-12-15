@@ -42,9 +42,11 @@ codesign --verify --deep --strict "$PHONE_APP" || fail "codesign --verify failed
 check_bundle() {
   local rel="$1" declared="$2" bundle signed
   bundle="$WORK/$rel"
+  local details
+  details="$(codesign -dvv "$bundle" 2>&1)" || fail "cannot read the signature of $rel"
   # Not a pipe: under pipefail, grep -q quitting at its first match could
   # fail the check with codesign's SIGPIPE.
-  grep -q '^Authority=Apple Distribution: ' <<< "$(codesign -dvv "$bundle" 2>&1)" \
+  grep -q '^Authority=Apple Distribution: ' <<< "$details" \
     || fail "$rel is not signed with an Apple Distribution certificate"
   signed="$WORK/$(basename "$bundle").entitlements.plist"
   codesign -d --entitlements - --xml "$bundle" 2>/dev/null > "$signed" \

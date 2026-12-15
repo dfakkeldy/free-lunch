@@ -225,20 +225,6 @@ jobs:
             sed 's/^/    /' "$RUNNER_TEMP/whats-new.txt"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Written with a restrictive umask so the key is never
-      # world/group-readable even for the brief window it exists on
-      # disk, and removed unconditionally in the cleanup step below
-      # regardless of whether later steps succeed. The secret reaches the
-      # step through the environment, not through script interpolation.
-      - name: Write App Store Connect API key
-        env:
-          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$RUNNER_TEMP/asc"
-          printf '%s' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/asc/asc.p8"
-
       # No certificate, no profile and no Apple contact: the archive is
       # built unsigned and then signed ad hoc with each bundle's
       # entitlements (see the script's header). Signing it the usual way,
@@ -261,6 +247,22 @@ jobs:
           Scripts/archive-release.sh "$RUNNER_TEMP/FreeLunch.xcarchive" \
             "${overrides[@]}" \
             2>&1 | tee "$RUNNER_TEMP/archive.log"
+
+      # Written with a restrictive umask so the key is never
+      # world/group-readable even for the brief window it exists on
+      # disk, and removed unconditionally in the cleanup step below
+      # regardless of whether later steps succeed. The secret reaches the
+      # step through the environment, not through script interpolation.
+      # Written after the archive, which never contacts Apple, so the key
+      # is on disk only for the steps that use it.
+      - name: Write App Store Connect API key
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/asc"
+          printf '%s' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/asc/asc.p8"
 
       # One export-options file, destination "export": -exportArchive
       # signs for distribution and writes an .ipa to disk; nothing in it
