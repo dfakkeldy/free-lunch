@@ -6,10 +6,10 @@
 # Sends the one App Store .ipa in EXPORT_DIR to App Store Connect with
 # altool: `validate` runs the server-side checks an upload gets but creates
 # no build (the release dry run); `upload` uploads it for TestFlight.
-# release.yml calls only `validate` so far: a tag push still exports and
-# uploads in one `xcodebuild -exportArchive` step. This began as a copy of
-# Burly's Scripts/altool-ipa.sh, whose tag push does use `upload`; keep the
-# two copies' checks the same.
+# release.yml validates on a dry run and uploads on a tag push, in both
+# cases the one .ipa that Scripts/check-exported-ipa.sh has checked. This
+# began as a copy of Burly's Scripts/altool-ipa.sh; keep the two copies'
+# checks the same.
 #
 # Needs ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH (the .p8 on disk) in the
 # environment. altool finds an API key only as AuthKey_<key ID>.p8 in

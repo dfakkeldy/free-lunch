@@ -4,8 +4,9 @@ name: Release
 # the App Store Connect API key held in GitHub Actions secrets
 # (ASC_KEY_ID / ASC_ISSUER_ID / ASC_PRIVATE_KEY).
 #
-#   - push of an fl-m*, fl-rc* or v* tag: archive, export, UPLOAD to App
-#     Store Connect (TestFlight).
+#   - push of an fl-m*, fl-rc* or v* tag: archive, export and check the
+#     .ipa, then UPLOAD that same .ipa to App Store Connect (TestFlight)
+#     with altool.
 #   - workflow_dispatch: DRY RUN. Archive and export an App Store .ipa
 #     with destination "export", then ask App Store Connect to validate
 #     it. It proves the key's role and the cloud distribution signing,
@@ -13,6 +14,13 @@ name: Release
 #     entitlements) that a plain export never reaches. It NEVER uploads.
 #     (GitHub only offers the manual run once this file is on the
 #     default branch.)
+#
+# Signing happens once, at export, with the cloud-managed Apple
+# Distribution certificate. The archive is built without a certificate
+# (Scripts/archive-release.sh), because signing it made Apple mint a new
+# development certificate on every run until the team hit the cap
+# (dfakkeldy/grok-bots#873; Burly's lane made the same change in
+# dfakkeldy/burly#45).
 #
 # It must never run on pull_request: a fork PR must never be able to see
 # or exfiltrate these secrets. The `on:` block below already excludes
@@ -231,16 +239,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/asc"
           printf '%s' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/asc/asc.p8"
 
-      # Cloud signing: no certs, profiles, or keychains are provisioned
-      # on the runner. -allowProvisioningUpdates + the ASC API key let
-      # xcodebuild negotiate signing directly with the Apple Developer
-      # website for both the FreeLunchPhone and (as its embedded
-      # dependency) FreeLunchWatch targets, which both use
-      # CODE_SIGN_STYLE = Automatic in the project.
+      # No certificate, no profile and no Apple contact: the archive is
+      # built unsigned and then signed ad hoc with each bundle's
+      # entitlements (see the script's header). Signing it the usual way,
+      # with automatic signing and -allowProvisioningUpdates, made Apple
+      # mint an "Apple Development: Created via API" certificate on every
+      # run, and the team hit the certificate cap on 2026-11-03
+      # (dfakkeldy/grok-bots#873). The export below does the real signing.
       - name: Archive FreeLunchPhone
         env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           MARKETING_VERSION_OVERRIDE: ${{ steps.version.outputs.marketing_version }}
           BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
@@ -249,35 +256,24 @@ jobs:
           if [[ -n "$MARKETING_VERSION_OVERRIDE" ]]; then
             overrides+=("MARKETING_VERSION=$MARKETING_VERSION_OVERRIDE")
           fi
-          # 2>&1 so stderr (where xcodebuild reports signing and
-          # provisioning failures) lands in the log too.
-          xcodebuild archive \
-            -project FreeLunch.xcodeproj \
-            -scheme FreeLunchPhone \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            -archivePath "$RUNNER_TEMP/FreeLunch.xcarchive" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/asc/asc.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+          # 2>&1 so stderr (where xcodebuild and codesign report failures)
+          # lands in the log too.
+          Scripts/archive-release.sh "$RUNNER_TEMP/FreeLunch.xcarchive" \
             "${overrides[@]}" \
             2>&1 | tee "$RUNNER_TEMP/archive.log"
 
-      # Two export-options files, so that "can this run upload?" is
-      # decided by which file a step reads, and the upload step is the
-      # only one that reads the upload file.
-      #   export.plist  -> destination "export": writes an .ipa to disk.
-      #   upload.plist  -> destination "upload": -exportArchive exports AND
-      #                    uploads in one step (the first-party replacement
-      #                    for the old `altool --upload-app` / fastlane
-      #                    pilot flow; the key is part of xcodebuild
-      #                    itself, not a separate binary).
+      # One export-options file, destination "export": -exportArchive
+      # signs for distribution and writes an .ipa to disk; nothing in it
+      # uploads. Uploading is a separate altool step that sends that same
+      # file, so the .ipa that passed the checks is the one Apple receives.
+      # uploadSymbols puts the dSYMs in the .ipa for that upload.
+      # teamID is spelled out because an archive built without a
+      # certificate carries no team for the export to read. It is the
+      # project's DEVELOPMENT_TEAM, public in project.pbxproj.
       - name: Write export options
         run: |
           set -euo pipefail
-          write_plist() {
-            cat > "$RUNNER_TEMP/$1.plist" <<PLIST
+          cat > "$RUNNER_TEMP/export.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -285,25 +281,26 @@ jobs:
               <key>method</key>
               <string>app-store-connect</string>
               <key>destination</key>
-              <string>$2</string>
+              <string>export</string>
               <key>signingStyle</key>
               <string>automatic</string>
+              <key>teamID</key>
+              <string>8AXNA5B37R</string>
               <key>uploadSymbols</key>
               <true/>
           </dict>
           </plist>
           PLIST
-          }
-          write_plist export export
-          if [[ "$IS_TAG_PUSH" == "true" ]]; then
-            write_plist upload upload
-          fi
 
-      # DRY RUN ONLY. destination "export" signs for distribution (which
-      # is what needs the Admin-role key and cloud-managed distribution
-      # certificate) and writes an .ipa, but contacts no upload service.
-      - name: Export App Store .ipa (dry run, no upload)
-        if: github.event_name == 'workflow_dispatch'
+      # Every run, dry run or tag push. destination "export" signs for
+      # distribution (which is what needs the Admin-role key and the
+      # cloud-managed distribution certificate) and writes an .ipa, but
+      # contacts no upload service. Scripts/check-exported-ipa.sh then
+      # checks that every app and extension is distribution-signed and
+      # kept its declared entitlements (HealthKit) through the re-sign, so
+      # a tag push never uploads a build that would fail Health on a
+      # tester's device.
+      - name: Export and check App Store .ipa (no upload)
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -319,10 +316,16 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             2>&1 | tee "$RUNNER_TEMP/export.log"
           ls -l "$RUNNER_TEMP/export"
-          test -n "$(find "$RUNNER_TEMP/export" -maxdepth 1 -name '*.ipa' -print -quit)"
-          echo "Dry run: exported an App Store .ipa; nothing was uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          shopt -s nullglob
+          IPAS=("$RUNNER_TEMP"/export/*.ipa)
+          if (( ${#IPAS[@]} != 1 )); then
+            echo "::error::expected exactly one .ipa in \$RUNNER_TEMP/export, found ${#IPAS[@]}"
+            exit 1
+          fi
+          Scripts/check-exported-ipa.sh "${IPAS[0]}" 2>&1 | tee "$RUNNER_TEMP/check.log"
+          echo "Exported and checked an App Store .ipa; nothing was uploaded by this step." | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # DRY RUN ONLY. Sends the exported .ipa to App Store Connect for
+      # DRY RUN ONLY. Sends the checked .ipa to App Store Connect for
       # validation: the server-side checks an upload runs before Apple
       # accepts it, but no build is created. The export above never reaches
       # those checks, so before this step a missing purpose string
@@ -336,7 +339,8 @@ jobs:
       # exit code (Xcode 26's altool has exited 0 on server-side errors).
       # It passes only when altool reports success. altool's notices about
       # the HTTP 5xx responses it retried count as warnings when it still
-      # reported success; anything else that reads as an error fails.
+      # reported success; anything else that reads as an error fails. The
+      # upload step below shares it.
       - name: Validate .ipa with App Store Connect (dry run, no upload)
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -349,29 +353,29 @@ jobs:
             Scripts/altool-ipa.sh validate "$RUNNER_TEMP/export" "$RUNNER_TEMP/validate.log"
           echo "Dry run: App Store Connect validated the .ipa; nothing was uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # THE ONLY UPLOAD. Reachable only from a push of a tag.
-      - name: Export and upload to App Store Connect
+      # THE ONLY UPLOAD. Reachable only from a push of a tag, and only
+      # after the export above passed its checks. It uploads that same
+      # checked .ipa, not a second export, so the file Apple receives is
+      # the file whose signing and entitlements were checked.
+      - name: Upload the checked .ipa to App Store Connect
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        timeout-minutes: 30
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/FreeLunch.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/upload.plist" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/asc/asc.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            2>&1 | tee "$RUNNER_TEMP/export.log"
+          ASC_KEY_PATH="$RUNNER_TEMP/asc/asc.p8" \
+            Scripts/altool-ipa.sh upload "$RUNNER_TEMP/export" "$RUNNER_TEMP/upload.log"
+          echo "Uploaded the checked .ipa to App Store Connect." | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Belt-and-braces: runs even if archive/export failed above, and
       # even though $RUNNER_TEMP itself is wiped at the end of the job
       # regardless. The key must not survive to the next step's cache
       # or to a debugging shell an operator might attach later in the
-      # same job.
+      # same job. Removes the whole directory, so the key copy
+      # Scripts/altool-ipa.sh makes beside it goes too if that step was
+      # killed.
       - name: Remove ASC private key
         if: always()
         run: rm -rf "$RUNNER_TEMP/asc"
@@ -383,10 +387,12 @@ jobs:
       #
       # GitHub Actions masks secret values in the live log, but NOT in
       # uploaded artifact files, and this repo is public. xcodebuild does
-      # print the key ID: cloud signing names the certificate it creates
+      # print the key ID: cloud signing named the certificate it created
       # "Apple Development: Created via API (<key ID>)", and the archive
-      # log shows that signing identity (seen in the first dry run). So
-      # the key ID and issuer ID are replaced with *** before upload.
+      # log showed that signing identity (seen in the first dry run). The
+      # archive no longer signs, but the export and altool logs still go
+      # through this. So the key ID and issuer ID are replaced with ***
+      # before upload.
       # perl's \Q...\E matches each value literally, and an empty value
       # is skipped rather than turned into an empty pattern.
       - name: Prepare build log tail for upload
@@ -397,7 +403,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/log-tail"
-          for f in archive export validate; do
+          for f in archive export check validate upload; do
             if [[ -f "$RUNNER_TEMP/$f.log" ]]; then
               tail -n 500 "$RUNNER_TEMP/$f.log" \
                 | perl -pe 'for my $v (@ENV{qw(ASC_KEY_ID ASC_ISSUER_ID)}) { s/\Q$v\E/***/g if length($v // "") }' \

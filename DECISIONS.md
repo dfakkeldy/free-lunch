@@ -1,3 +1,17 @@
+## 2026-12-14 — Release archive without a certificate
+
+The release lane archives with `CODE_SIGNING_ALLOWED=NO` and signs the
+archived bundles ad hoc with their entitlements (`Scripts/archive-release.sh`),
+because automatic signing on an empty runner made Apple mint an "Apple
+Development: Created via API" certificate on every run until the team hit the
+cap. The export signs once with the cloud-managed Apple Distribution
+certificate, `Scripts/check-exported-ipa.sh` checks that every bundle kept its
+declared entitlements, and a tag push uploads that same checked `.ipa` with
+`altool`, not a second export. This is Burly's lane (dfakkeldy/burly#45). The
+bundle list lives in `Scripts/release-bundles.sh`; the watch complication
+extension is expected exactly when its entitlements file is in the checkout,
+and any other nested bundle fails the archive.
+
 ## 2026-11-15 — Watch quick logging contract
 
 - A food tap at exactly ten minutes after the preceding watch food tap joins the same meal. The anchor survives acknowledgement in UserDefaults.
