@@ -121,12 +121,6 @@ final class ScaleSessionUITests: XCTestCase {
         XCTAssertEqual(start.label, "Start cumulative scale session")
         // Leave room above the plate's fixed Log bar, which can overlap a
         // just-visible row at the largest text size.
-        let list = app.collectionViews.firstMatch
-        if start.frame.midY > app.windows.firstMatch.frame.maxY - 160 {
-            let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-            let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            lower.press(forDuration: 0.05, thenDragTo: upper)
-        }
         start.tap()
         // A partially covered Start row can report hittable while its tap
         // lands on the fixed Log bar. Diagnose that before waiting for End.
