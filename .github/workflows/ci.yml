@@ -1,12 +1,17 @@
 name: CI
 
 on:
+  # Feature branches run on the PR merge ref. Use Run workflow for a standalone build.
   push:
+    branches: [main, weekly, nightly, 'release/**', 'tmp/**']
+    tags: ['**']
+  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A manual run must never cancel an automatic build for the same branch.
+  group: ${{ github.event_name == 'workflow_dispatch' && 'manual-' || '' }}ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
